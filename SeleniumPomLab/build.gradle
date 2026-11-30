@@ -22,7 +22,6 @@ def cucumberVersion = '7.20.1'
 def allureVersion = '2.29.1'
 def seleniumVersion = '4.25.0'
 def junitPlatformVersion = '1.11.3'
-
 def isWindows = System.getProperty('os.name').toLowerCase().contains('windows')
 def pythonCommand = isWindows ? 'python' : 'python3'
 
@@ -31,7 +30,6 @@ dependencies {
 
     testImplementation "io.cucumber:cucumber-java:${cucumberVersion}"
     testImplementation "io.cucumber:cucumber-junit-platform-engine:${cucumberVersion}"
-
     testImplementation "org.junit.platform:junit-platform-suite:${junitPlatformVersion}"
     testImplementation "org.junit.jupiter:junit-jupiter-api:5.11.3"
     testRuntimeOnly "org.junit.jupiter:junit-jupiter-engine:5.11.3"
@@ -45,10 +43,12 @@ tasks.withType(JavaCompile).configureEach {
 
 test {
     useJUnitPlatform { includeEngines 'junit-platform-suite' }
-
     systemProperty 'headless', System.getProperty('headless', 'true')
 
-
+    def cucumberTags = System.getenv('CUCUMBER_FILTER_TAGS')
+    if (cucumberTags) {
+        systemProperty 'cucumber.filter.tags', cucumberTags
+    }
 
     /*
      * Carpeta donde el adapter de Allure deja los resultados.
@@ -62,7 +62,6 @@ test {
         events "passed", "skipped", "failed"
         exceptionFormat "full"
     }
-
     reports {
         html.required = true
         junitXml.required = true
@@ -80,7 +79,6 @@ tasks.register('cleanReports', Delete) {
     delete "$buildDir/test-results"
     delete "$buildDir/evidences"
 }
-
 tasks.register('generateAllureReport', Exec) {
     group = 'verification'
     description = 'Genera el reporte HTML de Allure usando Allure CLI.'
@@ -94,7 +92,6 @@ tasks.register('generateAllureReport', Exec) {
         commandLine 'allure', 'generate', 'build/allure-results', '-o', 'build/reports/allure-report', '--clean'
     }
 }
-
 tasks.register('openCucumberReport') {
     group = 'verification'
     description = 'Ejecuta pruebas y abre el reporte HTML de Cucumber.'
@@ -109,7 +106,6 @@ tasks.register('openCucumberReport') {
         }
 
         println "Abriendo reporte Cucumber: ${reportFile.absolutePath}"
-
         if (isWindows) {
             exec {
                 commandLine 'cmd', '/c', 'start', '', reportFile.absolutePath
@@ -121,7 +117,6 @@ tasks.register('openCucumberReport') {
         }
     }
 }
-
 /*
  * Tarea local.
  * Ejecuta los 2 escenarios Selenium en modo headless,
@@ -134,7 +129,6 @@ tasks.register('testAndOpenAllure') {
 
     doLast {
         println 'Limpiando reportes anteriores...'
-
         delete "$buildDir/allure-results"
         delete "$buildDir/reports/allure-report"
         delete "$buildDir/reports/tests"
@@ -147,7 +141,6 @@ tasks.register('testAndOpenAllure') {
         def testResult = exec {
             workingDir projectDir
             ignoreExitValue = true
-
             if (isWindows) {
                 commandLine 'cmd', '/c', 'gradle', 'test', '-Dheadless=true'
             } else {
@@ -159,7 +152,6 @@ tasks.register('testAndOpenAllure') {
 
         exec {
             workingDir projectDir
-
             if (isWindows) {
                 commandLine 'cmd', '/c', 'allure', 'generate', 'build/allure-results', '-o', 'build/reports/allure-report', '--clean'
             } else {
@@ -168,7 +160,6 @@ tasks.register('testAndOpenAllure') {
         }
 
         def reportDir = file("$buildDir/reports/allure-report")
-
         if (!file("${reportDir.absolutePath}/index.html").exists()) {
             throw new GradleException("No se encontró el index.html del reporte Allure en: ${reportDir.absolutePath}")
         }
@@ -176,13 +167,11 @@ tasks.register('testAndOpenAllure') {
         def port = (System.getenv('ALLURE_PORT') ?: '5051') as int
         def seconds = 5
         def reportUrl = "http://localhost:${port}/index.html"
-
         println "Levantando servidor temporal para Allure en: ${reportUrl}"
         println "Ruta del reporte: ${reportDir.absolutePath}"
         println "El servidor se cerrará automáticamente en ${seconds} segundos."
 
         def logFile = file("$buildDir/reports/allure-server.log")
-
         def serverProcess = new ProcessBuilder(
                 pythonCommand,
                 '-m',
@@ -197,7 +186,6 @@ tasks.register('testAndOpenAllure') {
                 .start()
 
         Thread.sleep(2000)
-
         if (isWindows) {
             exec {
                 commandLine 'cmd', '/c', 'start', '', reportUrl
@@ -217,7 +205,6 @@ tasks.register('testAndOpenAllure') {
         if (serverProcess.isAlive()) {
             serverProcess.destroyForcibly()
         }
-
         println 'Servidor Allure cerrado correctamente.'
 
         if (testResult.exitValue != 0) {
@@ -233,7 +220,6 @@ tasks.register('testAndOpenAllure') {
 tasks.register('openAllureReport') {
     group = 'verification'
     description = 'Abre el reporte Allure ya generado y cierra el servidor automáticamente después de 5 segundos.'
-
     doLast {
         def reportDir = file("$buildDir/reports/allure-report")
 
@@ -244,13 +230,11 @@ tasks.register('openAllureReport') {
         def port = (System.getenv('ALLURE_PORT') ?: '5051') as int
         def seconds = 5
         def reportUrl = "http://localhost:${port}/index.html"
-
         println "Levantando servidor temporal para Allure en: ${reportUrl}"
         println "Ruta del reporte: ${reportDir.absolutePath}"
         println "El servidor se cerrará automáticamente en ${seconds} segundos."
 
         def logFile = file("$buildDir/reports/allure-server.log")
-
         def serverProcess = new ProcessBuilder(
                 pythonCommand,
                 '-m',
@@ -265,7 +249,6 @@ tasks.register('openAllureReport') {
                 .start()
 
         Thread.sleep(2000)
-
         if (isWindows) {
             exec {
                 commandLine 'cmd', '/c', 'start', '', reportUrl
@@ -285,11 +268,9 @@ tasks.register('openAllureReport') {
         if (serverProcess.isAlive()) {
             serverProcess.destroyForcibly()
         }
-
         println 'Servidor Allure cerrado correctamente.'
     }
 }
-
 /*
  * Tarea para Jenkins.
  * Ejecuta los 2 escenarios BDD de Selenium en modo headless.
@@ -306,7 +287,6 @@ tasks.register('openAllureReport') {
 tasks.register('testJenkins') {
     group = 'verification'
     description = 'Ejecuta los 2 escenarios BDD Selenium en modo headless para Jenkins.'
-
     dependsOn cleanReports, test
 }
 
