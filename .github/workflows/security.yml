@@ -1,0 +1,78 @@
+name: QA Security - Gitleaks
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  gitleaks:
+    name: gitleaks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout con historial completo
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Instalar Gitleaks 8.30.1
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          archive=gitleaks_8.30.1_linux_x64.tar.gz
+          curl -fsSL --retry 3 "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/$archive" -o "$archive"
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $archive" | sha256sum -c -
+          mkdir -p gitleaks-bin
+          tar -xzf "$archive" -C gitleaks-bin gitleaks
+          echo "$RUNNER_TEMP/gitleaks-bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/gitleaks-bin/gitleaks" version
+
+      - name: Escanear archivos e historial Git
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/security-evidence"
+          raw="$RUNNER_TEMP/security-raw"
+          mkdir -p "$out" "$raw"
+          dir_code=0
+          git_code=0
+          gitleaks dir . --redact=100 --no-color --exit-code 23 --report-format json --report-path "$raw/gitleaks-codigo-fuente.json" || dir_code=$?
+          gitleaks git . --log-opts="--all" --redact=100 --no-color --exit-code 23 --report-format json --report-path "$raw/gitleaks-historial-git.json" || git_code=$?
+
+          result=RECHAZADO
+          if [[ "$dir_code" == 0 && "$git_code" == 0 ]]; then
+            result=APROBADO
+          fi
+
+          {
+            echo "Quality Gate QG-07: $result"
+            echo "Gitleaks: $(gitleaks version)"
+            echo "Commit: $(git rev-parse HEAD)"
+            echo "Fecha UTC: $(date -u +%FT%TZ)"
+            echo "Codigo de salida archivos: $dir_code"
+            echo "Codigo de salida historial: $git_code"
+            echo "0 = sin hallazgos; 23 = hallazgos; otro = error de ejecucion."
+          } | tee "$out/resumen-seguridad.txt" | tee -a "$GITHUB_STEP_SUMMARY"
+
+          # Publicar solo reportes de escaneos sin hallazgos.
+          if [[ "$dir_code" == 0 && -f "$raw/gitleaks-codigo-fuente.json" ]]; then
+            cp "$raw/gitleaks-codigo-fuente.json" "$out/"
+          fi
+          if [[ "$git_code" == 0 && -f "$raw/gitleaks-historial-git.json" ]]; then
+            cp "$raw/gitleaks-historial-git.json" "$out/"
+          fi
+          [[ "$result" == APROBADO ]]
+
+      - name: Publicar evidencia de seguridad
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: evidencia-devsecops
+          path: ${{ runner.temp }}/security-evidence/
+          if-no-files-found: error
