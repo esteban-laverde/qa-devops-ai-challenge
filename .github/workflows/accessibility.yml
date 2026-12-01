@@ -1,0 +1,115 @@
+name: QA Accessibility - axe-core
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  accessibility:
+    name: accessibility
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Preparar evidencias
+        run: mkdir -p "$RUNNER_TEMP/accessibility-evidence"
+
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Configurar Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+
+      - name: Configurar Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Instalar Playwright y Chromium
+        run: |
+          python -m pip install playwright==1.48.0
+          python -m playwright install --with-deps chromium
+
+      - name: Instalar axe-core con lockfile
+        working-directory: accessibility
+        run: npm ci --ignore-scripts
+
+      - name: Ejecutar auditoria y verificar evidencias (QG-08 informativo)
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/accessibility-evidence"
+          {
+            echo "Fecha UTC: $(date -u +%FT%TZ)"
+            echo "Commit: $(git rev-parse HEAD)"
+            python --version
+            node --version
+            npm --version
+          } > "$out/contexto.txt"
+          set +e
+          python accessibility/test_accessibility.py --output "$out" 2>&1 | tee "$out/consola.txt"
+          statuses=("${PIPESTATUS[@]}")
+          set -e
+          scan_code=${statuses[0]}
+          echo "Codigo de salida del analisis: $scan_code" | tee -a "$out/contexto.txt"
+          [[ "${statuses[1]}" == 0 ]] || exit 2
+          python - "$out" "$scan_code" <<'PY'
+          import json, os, sys
+          from pathlib import Path
+          from collections import Counter
+          out = Path(sys.argv[1])
+          code = int(sys.argv[2])
+          def require(condition, message):
+              if not condition:
+                  raise SystemExit(message)
+          require(code in (0, 1), f"Auditoria incompleta o error tecnico: {code}")
+          summary = json.loads((out / 'quality-gates.json').read_text(encoding='utf-8'))
+          ids = {f'ACC-{n:03d}' for n in range(1, 5)}
+          cases = summary['escenarios']
+          require(summary['escenarios_previstos'] == summary['escenarios_evaluados'] == 4 and len(cases) == 4 and {c['id'] for c in cases} == ids and all(c['estado'] == 'EVALUADO' for c in cases), 'No se evaluaron los cuatro escenarios')
+          require(summary['controles']['cuatro_escenarios_evaluados'] is True, 'Control de cobertura incompleto')
+          totals = Counter()
+          for cid in sorted(ids):
+              report = json.loads((out / f'{cid}.json').read_text(encoding='utf-8'))
+              require(report['testEngine']['version'] == '4.10.3', 'Version inesperada de axe-core')
+              require(bool(report['passes'] or report['violations'] or report['incomplete']), 'Reporte sin reglas evaluadas')
+              require((out / f'{cid}.png').stat().st_size > 0, 'Captura vacia')
+              totals.update(v.get('impact') or 'sin_clasificar' for v in report['violations'])
+          require((out / 'reporte-accesibilidad.html').stat().st_size > 0, 'Reporte HTML vacio')
+          critical = totals['critical']
+          result = 'RECHAZADO' if critical else 'APROBADO'
+          require(summary['resultado'] == result and summary['violaciones_criticas'] == critical and summary['violaciones_por_impacto'] == dict(totals) and code == (1 if critical else 0), 'Inconsistencia entre el analisis y sus evidencias')
+          require(summary['controles']['cero_violaciones_criticas'] is (critical == 0), 'Inconsistencia del Quality Gate')
+          text = f'''## Auditoria de accesibilidad (Demoblaze)
+
+          - Ejecucion tecnica: COMPLETA (4/4 escenarios).
+          - QG-08 (cero violaciones criticas): **{result}**.
+          - Incumplimientos criticos por escenario: {critical}.
+          - Total de reglas incumplidas por escenario: {sum(totals.values())}.
+          - Codigo de salida original: {code}.
+          - Politica: QG-08 informativo por alcance externo; el check accessibility valida la ejecucion y las evidencias, no la conformidad WCAG.
+          - No constituye certificacion de accesibilidad. Revisar los JSON y las comprobaciones manuales pendientes.
+          '''
+          text = '\n'.join(line.strip() for line in text.splitlines()) + '\n'
+          (out / 'resultado-ci.txt').write_text(text, encoding='utf-8')
+          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as f:
+              f.write(text)
+          print(text)
+          if critical:
+              print(f'::warning title=QG-08 RECHAZADO::{critical} incumplimientos criticos por escenario. La ejecucion tecnica fue completa; la conformidad no se aprueba.')
+          PY
+
+      - name: Publicar evidencias de accesibilidad
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: evidencia-accesibilidad
+          path: ${{ runner.temp }}/accessibility-evidence/
+          if-no-files-found: error

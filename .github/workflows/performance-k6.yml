@@ -1,0 +1,87 @@
+name: QA Performance - K6
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  k6:
+    name: k6
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Preparar carpeta de evidencias
+        run: mkdir -p "$RUNNER_TEMP/k6-evidence"
+
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Configurar Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+
+      - name: Instalar K6 2.4.0
+        uses: grafana/setup-k6-action@v1
+        with:
+          k6-version: '2.4.0'
+
+      - name: Ejecutar prueba de carga y evaluar thresholds
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/k6-evidence"
+          {
+            echo "Fecha UTC: $(date -u +%FT%TZ)"
+            echo "Commit: $(git rev-parse HEAD)"
+            k6 version
+            python --version
+            echo "Endpoint local: http://127.0.0.1:8765/api/products"
+            echo "10 VU constantes, 30 segundos, pausa de 1 segundo"
+            echo 'Comando: k6 run --no-color --quiet --summary-export k6-summary.json performance/k6/load-test.js'
+          } | tee "$out/contexto-k6.txt"
+
+          python performance/api/qa_store_api.py > "$out/api.log" 2>&1 &
+          api_pid=$!
+          trap 'kill "$api_pid" 2>/dev/null || true; wait "$api_pid" 2>/dev/null || true' EXIT
+          ready=0
+          for attempt in {1..30}; do
+            if curl --fail --silent --max-time 2 http://127.0.0.1:8765/health > "$out/health.json"; then
+              ready=1
+              break
+            fi
+            if ! kill -0 "$api_pid" 2>/dev/null; then break; fi
+            sleep 1
+          done
+          if [[ "$ready" != 1 ]]; then
+            echo 'RECHAZADO: la API local no inicio correctamente.' | tee "$out/resultado-k6.txt"
+            exit 1
+          fi
+          curl --fail --silent --show-error --max-time 5 http://127.0.0.1:8765/api/products > "$out/catalogo.json"
+
+          code=0
+          k6 run --no-color --quiet --summary-export "$out/k6-summary.json" performance/k6/load-test.js 2>&1 | tee "$out/k6-consola.txt" || code=$?
+          result=RECHAZADO
+          if [[ "$code" == 0 && -s "$out/k6-summary.json" ]]; then
+            result=APROBADO
+          fi
+          {
+            echo "Quality Gates QG-03 y QG-04: $result"
+            echo "Codigo de salida K6: $code"
+            echo 'Alcance: API local simulada; no mide el rendimiento de Demoblaze.'
+          } | tee "$out/resultado-k6.txt" | tee -a "$GITHUB_STEP_SUMMARY"
+          [[ "$result" == APROBADO ]]
+
+      - name: Publicar evidencias de K6
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: evidencia-performance-k6
+          path: ${{ runner.temp }}/k6-evidence/
+          if-no-files-found: error
